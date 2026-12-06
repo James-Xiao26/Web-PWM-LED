@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Arduino UNO Q // Mixed-Signal RGB PWM Controller</title>
+  <style>
+    body {
+      background: #0f172a;
+      color: #e2e8f0;
+      font-family: system-ui, -apple-system, sans-serif;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 20px;
+      margin: 0;
+    }
+    .card {
+      background: #1e293b;
+      border: 1px solid #334155;
+      border-radius: 12px;
+      padding: 20px 24px;
+      width: 560px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+    }
+    input[type="range"] { flex: 1; cursor: pointer; }
+    #rSlider { accent-color: #ef4444; }
+    #gSlider { accent-color: #22c55e; }
+    #bSlider { accent-color: #3b82f6; }
+    .presets {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 8px;
+    }
+    button {
+      background: #334155;
+      color: #f8fafc;
+      border: 1px solid #475569;
+      padding: 7px 10px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-weight: 600;
+      font-size: 13px;
+    }
+    button:hover { border-color: #94a3b8; }
+    button.active { background: #2563eb; border-color: #3b82f6; }
+    .telemetry {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+      background: #0f172a;
+      border: 1px solid #334155;
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-family: monospace;
+    }
+    .metric-label { font-size: 11px; color: #94a3b8; }
+    .metric-val { font-size: 16px; font-weight: 700; color: #38bdf8; margin-top: 2px; }
+    canvas {
+      background: #090d16;
+      border: 1px solid #334155;
+      border-radius: 8px;
+      width: 100%;
+      height: 170px;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h3 style="margin:0;font-family:monospace;">Arduino UNO Q // Mixed-Signal RGB PWM Controller</h3>
+
+    <div class="row">
+      <label for="picker">Color:</label>
+      <input type="color" id="picker" value="#0078ff" />
+      <button id="gammaBtn" class="active">Gamma γ=2.2: ON</button>
+      <button id="rainbowBtn">Rainbow Fade: OFF</button>
+    </div>
+
+    <div class="row">
+      <span style="width:55px;color:#f87171;">Red</span>
+      <input type="range" id="rSlider" min="0" max="255" value="0" />
+      <span id="rVal" style="width:76px;text-align:right;font-family:monospace;">0 (0%)</span>
+    </div>
+
+    <div class="row">
+      <span style="width:55px;color:#4ade80;">Green</span>
+      <input type="range" id="gSlider" min="0" max="255" value="120" />
+      <span id="gVal" style="width:76px;text-align:right;font-family:monospace;">120 (47%)</span>
+    </div>
+
+    <div class="row">
+      <span style="width:55px;color:#60a5fa;">Blue</span>
+      <input type="range" id="bSlider" min="0" max="255" value="255" />
+      <span id="bVal" style="width:76px;text-align:right;font-family:monospace;">255 (100%)</span>
+    </div>
+
+    <div class="presets">
+      <button onclick="setPreset(255,0,0)">Red</button>
+      <button onclick="setPreset(255,80,0)">Orange</button>
+      <button onclick="setPreset(255,210,0)">Yellow</button>
+      <button onclick="setPreset(0,255,0)">Green</button>
+      <button onclick="setPreset(0,80,255)">Blue</button>
+      <button onclick="setPreset(75,0,130)">Indigo</button>
+      <button onclick="setPreset(180,0,255)">Violet</button>
+      <button onclick="setPreset(0,0,0)">Off</button>
+    </div>
+
+    <div class="telemetry">
+      <div>
+        <div class="metric-label">SHUNT VOLTAGE (A1)</div>
+        <div class="metric-val" id="shuntVal">0.0 mV</div>
+      </div>
+      <div>
+        <div class="metric-label">TOTAL LED CURRENT</div>
+        <div class="metric-val" id="currVal">0.00 mA</div>
+      </div>
+      <div>
+        <div class="metric-label">STAGE POWER (3.3V)</div>
+        <div class="metric-val" id="pwrVal">0.0 mW</div>
+      </div>
+    </div>
+
+    <canvas id="pwmCanvas" width="560" height="170"></canvas>
+  </div>
+
+  <script>
+    const rSlider = document.getElementById("rSlider");
+    const gSlider = document.getElementById("gSlider");
+    const bSlider = document.getElementById("bSlider");
+    const picker = document.getElementById("picker");
+    const rainbowBtn = document.getElementById("rainbowBtn");
+    const gammaBtn = document.getElementById("gammaBtn");
+    const canvas = document.getElementById("pwmCanvas");
+    const ctx = canvas.getContext("2d");
+
+    let rainbow = false;
+    let gamma = true;
+    let activePWM = { r: 0, g: 52, b: 255 };
+
+    function pct(v) {
+      return `${v} (${Math.round((v / 255) * 100)}%)`;
+    }
+
+    async function sendRGB() {
+      const r = parseInt(rSlider.value, 10);
+      const g = parseInt(gSlider.value, 10);
+      const b = parseInt(bSlider.value, 10);
+
+      document.getElementById("rVal").textContent = pct(r);
+      document.getElementById("gVal").textContent = pct(g);
+      document.getElementById("bVal").textContent = pct(b);
+
+      const hex = "#" + [r, g, b].map(x => x.toString(16).padStart(2, "0")).join("");
+      picker.value = hex;
+
+      await fetch("/rgb", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ r, g, b, rainbow, gamma, speed: 20 })
+      });
+    }
+
+    function setPreset(r, g, b) {
+      rainbow = false;
+      rainbowBtn.textContent = "Rainbow Fade: OFF";
+      rainbowBtn.classList.remove("active");
+      rSlider.value = r;
+      gSlider.value = g;
+      bSlider.value = b;
+      sendRGB();
+    }
+
+    picker.addEventListener("input", () => {
+      const hex = picker.value;
+      setPreset(
+        parseInt(hex.slice(1, 3), 16),
+        parseInt(hex.slice(3, 5), 16),
+        parseInt(hex.slice(5, 7), 16)
+      );
+    });
+
+    [rSlider, gSlider, bSlider].forEach(el => el.addEventListener("input", () => {
+      rainbow = false;
+      rainbowBtn.textContent = "Rainbow Fade: OFF";
+      rainbowBtn.classList.remove("active");
+      sendRGB();
+    }));
+
+    gammaBtn.addEventListener("click", () => {
+      gamma = !gamma;
+      gammaBtn.textContent = gamma ? "Gamma γ=2.2: ON" : "Gamma γ=2.2: OFF";
+      gammaBtn.classList.toggle("active", gamma);
+      sendRGB();
+    });
+
+    rainbowBtn.addEventListener("click", () => {
+      rainbow = !rainbow;
+      rainbowBtn.textContent = rainbow ? "Rainbow Fade: ON" : "Rainbow Fade: OFF";
+      rainbowBtn.classList.toggle("active", rainbow);
+      sendRGB();
+    });
+
+    function drawPWM() {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      ctx.strokeStyle = "#1e293b";
+      ctx.lineWidth = 1;
+      for (let x = 0; x < canvas.width; x += 40) {
+        ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, canvas.height); ctx.stroke();
+      }
+
+      const channels = [
+        { label: "D9 (R)",  val: activePWM.r, color: "#ef4444", yBase: 46 },
+        { label: "D10 (G)", val: activePWM.g, color: "#22c55e", yBase: 100 },
+        { label: "D11 (B)", val: activePWM.b, color: "#3b82f6", yBase: 154 }
+      ];
+
+      const cycles = 4;
+      const startX = 72;
+      const periodW = (canvas.width - startX - 16) / cycles;
+      const amp = 32;
+
+      channels.forEach(ch => {
+        const duty = ch.val / 255;
+        const highW = periodW * duty;
+
+        ctx.fillStyle = ch.color;
+        ctx.font = "bold 11px monospace";
+        ctx.fillText(ch.label, 10, ch.yBase - 14);
+        ctx.fillStyle = "#94a3b8";
+        ctx.fillText(`${Math.round(duty * 100)}%`, 10, ch.yBase);
+
+        ctx.strokeStyle = ch.color;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        for (let c = 0; c < cycles; c++) {
+          const x0 = startX + c * periodW;
+          const xHighEnd = x0 + highW;
+          const xEnd = x0 + periodW;
+
+          if (duty <= 0) {
+            if (c === 0) ctx.moveTo(x0, ch.yBase);
+            ctx.lineTo(xEnd, ch.yBase);
+          } else if (duty >= 1) {
+            if (c === 0) ctx.moveTo(x0, ch.yBase - amp);
+            ctx.lineTo(xEnd, ch.yBase - amp);
+          } else {
+            if (c === 0) ctx.moveTo(x0, ch.yBase);
+            ctx.lineTo(x0, ch.yBase - amp);
+            ctx.lineTo(xHighEnd, ch.yBase - amp);
+            ctx.lineTo(xHighEnd, ch.yBase);
+            ctx.lineTo(xEnd, ch.yBase);
+          }
+        }
+        ctx.stroke();
+      });
+    }
+
+    async function pollTelemetry() {
+      try {
+        const res = await fetch("/telemetry");
+        const data = await res.json();
+        if (data.current_ma !== undefined) {
+          document.getElementById("shuntVal").textContent = `${data.shunt_mv.toFixed(1)} mV`;
+          document.getElementById("currVal").textContent = `${data.current_ma.toFixed(2)} mA`;
+          document.getElementById("pwrVal").textContent = `${data.power_mw.toFixed(1)} mW`;
+          activePWM = { r: data.active_r, g: data.active_g, b: data.active_b };
+        }
+      } catch (e) {}
+      drawPWM();
+    }
+
+    drawPWM();
+    setInterval(pollTelemetry, 150);
+  </script>
+</body>
+</html>
